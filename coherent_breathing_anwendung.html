@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Coherent Breathing</title>
+<style>
+  html, body {
+    margin: 0;
+    height: 100%;
+    overflow: hidden;
+    background: #93d1ac;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    cursor: pointer;
+    outline: none;
+  }
+  canvas:focus-visible {
+    outline: 3px solid #ffffff;
+    outline-offset: -6px;
+  }
+</style>
+</head>
+<body>
+<canvas id="c" tabindex="0" role="img"
+        aria-label="Atemübung: Kreis wächst beim Einatmen und schrumpft beim Ausatmen"></canvas>
+
+<script>
+(function () {
+  // ----------------------------- Einstellungen -----------------------------
+  var INHALE_SECONDS    = 5;       // Einatmen
+  var EXHALE_SECONDS    = 5;       // Ausatmen
+  var TOTAL_SECONDS     = 10 * 60; // Gesamtdauer: 10 Minuten
+  var COUNTDOWN_SECONDS = 3;       // Countdown vor dem Start
+  var MIN_FACTOR        = 0.55;    // innerer Begrenzungskreis relativ zum äußeren Ring
+  var SMOOTH_MOTION     = true;    // weich an- und auslaufend
+  var ALLOW_PAUSE       = false;   // true = Klick/Leertaste pausiert während der Übung
+
+  var BG_COLOR         = "#93d1ac";
+  var RING_COLOR       = "#cfe8da";
+  var INNER_RING_COLOR = "#ffffff";
+  var CIRCLE_COLOR     = "#d3e5dc";
+  var TEXT_COLOR       = "#4a5d54";
+
+  var TEXT_INHALE   = ["Einatmen", "durch die Nase"];
+  var TEXT_EXHALE   = ["Ausatmen", "durch den Mund"];
+  var TEXT_TITLE    = "Coherent Breathing";
+  var TEXT_HINT     = "Zum Starten tippen oder Leertaste drücken";
+  var TEXT_READY    = "Mach dich bereit";
+  var TEXT_PAUSE    = "Pause – tippen zum Fortsetzen";
+  var TEXT_DONE     = "Geschafft";
+  var TEXT_DONE_SUB = "Atme noch einen Moment ruhig weiter.";
+  var FONT = "'Helvetica Neue', Helvetica, Arial, sans-serif";
+  // -------------------------------------------------------------------------
+
+  var CYCLE = INHALE_SECONDS + EXHALE_SECONDS;
+  var canvas = document.getElementById("c");
+  var ctx = canvas.getContext("2d");
+  var W = 0, H = 0;
+
+  var state = "idle";   // idle | countdown | running | paused | done
+  var prevState = "idle";
+  var elapsed = 0;
+  var runStart = 0;
+
+  function resize() {
+    var dpr = window.devicePixelRatio || 1;
+    W = canvas.clientWidth;
+    H = canvas.clientHeight;
+    canvas.width = Math.round(W * dpr);
+    canvas.height = Math.round(H * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  window.addEventListener("resize", resize);
+  resize();
+
+  function ease(x) { return (1 - Math.cos(Math.PI * x)) / 2; }
+  function motion(x) { return SMOOTH_MOTION ? ease(x) : x; }
+
+  function notify(type) {
+    try { window.parent.postMessage({ type: type }, "*"); } catch (e) {}
+  }
+
+  // ------------------------------ Steuerung ------------------------------
+  function toggle() {
+    var now = performance.now();
+    if (state === "idle") {
+      state = "countdown";
+      elapsed = 0;
+      runStart = now;
+      notify("breathing-start");
+    } else if (state === "paused") {
+      state = prevState;
+      runStart = now - elapsed * 1000;
+    } else if (ALLOW_PAUSE && (state === "countdown" || state === "running")) {
+      prevState = state;
+      state = "paused";
+    }
+  }
+
+  canvas.addEventListener("pointerdown", function (e) { e.preventDefault(); toggle(); });
+  window.addEventListener("keydown", function (e) {
+    if (e.code === "Space" || e.key === " ") { e.preventDefault(); toggle(); }
+  });
+
+  // Tab im Hintergrund: Übung anhalten, damit die Zeit nicht weiterläuft
+  document.addEventListener("visibilitychange", function () {
+    if (document.hidden && (state === "countdown" || state === "running")) {
+      prevState = state;
+      state = "paused";
+    }
+  });
+
+  // ------------------------------ Zeichnen ------------------------------
+  function text(x, y, str, size, color, bold, alpha) {
+    ctx.globalAlpha = alpha == null ? 1 : Math.max(0, Math.min(1, alpha));
+    ctx.fillStyle = color;
+    ctx.font = (bold ? "bold " : "") + Math.max(10, size) + "px " + FONT;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(str, x, y);
+    ctx.globalAlpha = 1;
+  }
+
+  function circle(cx, cy, r, fill, stroke, lw) {
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+    if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = lw; ctx.stroke(); }
+  }
+
+  function drawScene(cx, cy, radius, ringR) {
+    var minR = ringR * MIN_FACTOR;
+    circle(cx, cy, radius, CIRCLE_COLOR);
+    circle(cx, cy, minR, null, INNER_RING_COLOR, 3);   // innerer Begrenzungskreis
+    circle(cx, cy, ringR, null, RING_COLOR, 4);        // äußerer Ring
+  }
+
+  function drawProgress(fraction) {
+    var x0 = W * 0.2, x1 = W * 0.8, y = H - H * 0.04;
+    ctx.lineCap = "round";
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = RING_COLOR;
+    ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(x1, y); ctx.stroke();
+    if (fraction > 0) {
+      ctx.strokeStyle = TEXT_COLOR;
+      ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(x0 + (x1 - x0) * fraction, y); ctx.stroke();
+    }
+  }
+
+  function fmt(sec) {
+    sec = Math.max(0, Math.ceil(sec));
+    return Math.floor(sec / 60) + ":" + ("0" + (sec % 60)).slice(-2);
+  }
+
+  // ------------------------------ Hauptschleife ------------------------------
+  function frame(now) {
+    if (state === "countdown" || state === "running") elapsed = (now - runStart) / 1000;
+
+    if (state === "countdown" && elapsed >= COUNTDOWN_SECONDS) {
+      state = "running";
+      runStart = now;
+      elapsed = 0;
+    }
+    if (state === "running" && elapsed >= TOTAL_SECONDS) {
+      state = "done";
+      notify("breathing-done");
+    }
+
+    ctx.fillStyle = BG_COLOR;
+    ctx.fillRect(0, 0, W, H);
+
+    var cx = W / 2, cy = H / 2;
+    var ringR = Math.min(W, H) * 0.36;
+    var minR = ringR * MIN_FACTOR;
+    var maxR = ringR;
+    var titleY = cy - ringR - H * 0.06;
+    var bottomY = cy + ringR + H * 0.06;
+    var small = ringR * 0.08;
+
+    if (state === "idle") {
+      drawScene(cx, cy, minR, ringR);
+      text(cx, titleY, TEXT_TITLE, ringR * 0.13, TEXT_COLOR, true);
+      text(cx, bottomY, TEXT_HINT, small, TEXT_COLOR, false, 0.8);
+
+    } else if (state === "countdown") {
+      drawScene(cx, cy, minR, ringR);
+      text(cx, cy, String(Math.ceil(COUNTDOWN_SECONDS - elapsed)), ringR * 0.3, TEXT_COLOR, true);
+      text(cx, bottomY, TEXT_READY, small, TEXT_COLOR, false, 0.8);
+
+    } else if (state === "running" || state === "paused") {
+      var t = elapsed % CYCLE, p, label, phaseT;
+      if (t < INHALE_SECONDS) {
+        p = motion(t / INHALE_SECONDS);
+        label = TEXT_INHALE;
+        phaseT = t;
+      } else {
+        p = 1 - motion((t - INHALE_SECONDS) / EXHALE_SECONDS);
+        label = TEXT_EXHALE;
+        phaseT = t - INHALE_SECONDS;
+      }
+      var radius = minR + (maxR - minR) * p;
+      var fade = phaseT / 0.6;                       // Text blendet sanft ein
+      drawScene(cx, cy, radius, ringR);
+      text(cx, cy - ringR * 0.07, label[0], ringR * 0.15, TEXT_COLOR, true, fade);
+      text(cx, cy + ringR * 0.10, label[1], ringR * 0.09, TEXT_COLOR, false, fade * 0.8);
+      text(cx, bottomY, state === "paused" ? TEXT_PAUSE : fmt(TOTAL_SECONDS - elapsed),
+           small, TEXT_COLOR, false, 0.8);
+      drawProgress(elapsed / TOTAL_SECONDS);
+
+    } else if (state === "done") {
+      drawScene(cx, cy, minR, ringR);
+      text(cx, cy, TEXT_DONE, ringR * 0.15, TEXT_COLOR, true);
+      text(cx, bottomY, TEXT_DONE_SUB, small, TEXT_COLOR, false, 0.8);
+    }
+
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
